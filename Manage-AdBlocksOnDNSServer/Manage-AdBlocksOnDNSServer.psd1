@@ -12,7 +12,7 @@
 RootModule = 'Manage-AdBlocksOnDNSServer.psm1'
 
 # Version number of this module.
-ModuleVersion = '0.2.5'
+ModuleVersion = '0.3.0'
 
 # Supported PSEditions
 # CompatiblePSEditions = @()
@@ -69,7 +69,7 @@ PowerShellVersion = '5.0'
 # NestedModules = @()
 
 # Functions to export from this module, for best performance, do not use wildcards and do not delete the entry, use an empty array if there are no functions to export.
-FunctionsToExport = 'Manage-AdBlocksOnDNSServer'
+FunctionsToExport = 'Manage-AdBlocksOnDNSServer','Test-WmiService'
 
 # Cmdlets to export from this module, for best performance, do not use wildcards and do not delete the entry, use an empty array if there are no cmdlets to export.
 CmdletsToExport = @()
@@ -112,6 +112,7 @@ PrivateData = @{
     -   Initial Release with functional push to PowerShellGallery        
     -   Updated with github links
     -   Created separate repo for the module.
+    -   0.3.0: Reuse one CIM session, read existing policies once, retry transient WMI errors (0x80041033), Flush limited to this module's policies.
     ',
     ''
 )
