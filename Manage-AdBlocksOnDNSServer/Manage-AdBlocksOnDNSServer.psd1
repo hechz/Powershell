@@ -112,7 +112,7 @@ PrivateData = @{
     -   Initial Release with functional push to PowerShellGallery        
     -   Updated with github links
     -   Created separate repo for the module.
-    -   0.3.0: Reuse one CIM session, read existing policies once, retry transient WMI errors (0x80041033), Flush limited to this module's policies.
+    -   0.3.0: Reuse one CIM session, read existing policies once, retry transient WMI errors (0x80041033), Flush limited to policies created by this module.
     ',
     ''
 )
