@@ -113,6 +113,7 @@ PrivateData = @{
     -   Updated with github links
     -   Created separate repo for the module.
     -   0.3.0: Reuse one CIM session, read existing policies once, retry transient WMI errors (0x80041033), Flush limited to policies created by this module.
+    -   0.3.0: -IPVersion accepts IPv4,IPv6 to process both in one pass.
     ',
     ''
 )

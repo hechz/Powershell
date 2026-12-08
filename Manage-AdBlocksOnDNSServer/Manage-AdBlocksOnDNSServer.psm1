@@ -14,6 +14,9 @@
     Add new Query Policies for IPv4 address from the Internet:
         Manage-AdBlocksOnDNSServer -DomainController dc-01 -ExecutionMode Interactive -Action Add -IPVersion IPv4 -AdDomainsSource Internet
 
+    Add (or Update) IPv4 and IPv6 Query Policies in a single pass from the Internet:
+        Manage-AdBlocksOnDNSServer -DomainController dc-01 -Action Update -IPVersion IPv4,IPv6 -AdDomainsSource Internet
+
     Add new Query Policies for IPv4 address from a new-line, or comma delimeted text file:
         Manage-AdBlocksOnDNSServer -DomainController dc-01 -ExecutionMode Interactive -Action Add -IPVersion IPv4 -AdDomainsSource Local -SourceFile C:\temp\bad-domains.txt
 
@@ -48,7 +51,7 @@ function Manage-AdBlocksOnDNSServer {
         [parameter(Mandatory=$false)] [ValidateSet('Interactive','Unattended')] [string] $ExecutionMode = 'Interactive',
         [parameter(Mandatory=$true)]  [string] $DomainController,
         [parameter(Mandatory=$true)]  [ValidateSet('Add','Remove','Get','Check','Update','Flush')] [string] $Action,
-        [parameter(Mandatory=$false)] [ValidateSet('IPv4','IPv6')] [string] $IPVersion = 'IPv4',
+        [parameter(Mandatory=$false)] [ValidateSet('IPv4','IPv6')] [string[]] $IPVersion = 'IPv4',
         [parameter(Mandatory=$false)] [Alias('AdDomains')] [string[]] $AdServerDomain,
         [parameter(Mandatory=$false)] [ValidateSet('Internet','Local','CommandLine')] [string] $AdDomainsSource = 'Internet',
         [parameter(Mandatory=$false)] [string] $SourceFile,
@@ -70,12 +73,9 @@ function Manage-AdBlocksOnDNSServer {
         Write-Verbose ("Could not resolve {0} ({1}); using the name as given." -f $DomainController, $_.Exception.Message)
     }
 
-    Switch ($IPVersion)
-    {
-        IPv4 { $QType = "EQ,A" }
-        IPv6 { $QType = "EQ,AAAA" }
-    }
-    $policyPrefix = "$IPVersion Block ADs for "
+    # -IPVersion IPv4,IPv6 handles both in one pass; each version keeps its own policy per domain.
+    $IPVersion = @($IPVersion | Select-Object -Unique)
+    $qTypes = @{ IPv4 = 'EQ,A'; IPv6 = 'EQ,AAAA' }
 
     # ---- Build the domain list (not needed for Flush) ----------------------------------------
     $domains = @()
@@ -184,91 +184,95 @@ function Manage-AdBlocksOnDNSServer {
         {
             $i++
             Write-ThrottledProgress -Stopwatch $sw -Index $i -Total $tot -Activity "On $DomainController performing action: $Action on $i/$tot domains" -Status "Processing $fqdn"
-            $name = "$policyPrefix$fqdn"
-
-            Switch ($Action)
+            foreach ($ver in $IPVersion)
             {
-                { $_ -in 'Add','Update' }
+                $QType = $qTypes[$ver]
+                $name  = "$ver Block ADs for $fqdn"
+
+                Switch ($Action)
                 {
-                    if ($policies.ContainsKey($name))
+                    { $_ -in 'Add','Update' }
                     {
-                        $stats.Skipped++
-                        Write-Verbose "$IPVersion Policy Entry for $fqdn already present"
-                        break
-                    }
-                    try
-                    {
-                        $new = Invoke-DnsCimCall -Description "Adding policy '$name'" -MaxRetries $MaxRetries -ScriptBlock {
-                            param($session)
-                            Add-DnsServerQueryResolutionPolicy -CimSession $session -Name $name -Action DENY -Fqdn "EQ,*.$fqdn" -QType $QType -PassThru -ErrorAction Stop @common
-                        }
-                        $policies[$name] = $new
-                        $stats.Done++
-                        Write-ColorOutput -stdout:$true -type ok -text "Added $IPVersion Policy Entry for $fqdn"
-                    }
-                    catch
-                    {
-                        $addError = $_
-                        # A call interrupted by a WMI restart may still have been committed; check before reporting a failure.
-                        $existing = $null
-                        try
+                        if ($policies.ContainsKey($name))
                         {
-                            $existing = Invoke-DnsCimCall -Description "Reading policy '$name'" -MaxRetries $MaxRetries -ScriptBlock {
-                                param($session)
-                                Get-DnsServerQueryResolutionPolicy -CimSession $session -Name $name -ErrorAction Stop @common
-                            }
-                        } catch { }
-                        if ($existing)
-                        {
-                            $policies[$name] = $existing
                             $stats.Skipped++
-                            Write-ColorOutput -stdout:$true -type ok -text "$IPVersion Policy Entry for $fqdn already present"
-                        }else{
-                            $stats.Failed++
-                            Write-ColorOutput -stdout:$true -type fail -text ("Failed to add {0} Policy Entry for {1}: {2}" -f $IPVersion, $fqdn, $addError.Exception.Message)
+                            Write-Verbose "$ver Policy Entry for $fqdn already present"
+                            break
                         }
-                    }
-                }
-                Remove
-                {
-                    $found = @(Find-AdBlockPolicy -Cache $policies -Name $name -PrefixMatch:$prefixMatch)
-                    if ($found.Count -eq 0)
-                    {
-                        $stats.Skipped++
-                        Write-ColorOutput -stdout:$true -type fail -text "Policy Entry Not Found for $fqdn"
-                        break
-                    }
-                    foreach ($polName in $found.Name)
-                    {
                         try
                         {
-                            Invoke-DnsCimCall -Description "Removing policy '$polName'" -MaxRetries $MaxRetries -ScriptBlock {
+                            $new = Invoke-DnsCimCall -Description "Adding policy '$name'" -MaxRetries $MaxRetries -ScriptBlock {
                                 param($session)
-                                Remove-DnsServerQueryResolutionPolicy -CimSession $session -Name $polName -Force -Confirm:$false -ErrorAction Stop @common
+                                Add-DnsServerQueryResolutionPolicy -CimSession $session -Name $name -Action DENY -Fqdn "EQ,*.$fqdn" -QType $QType -PassThru -ErrorAction Stop @common
                             }
-                            [void]$policies.Remove($polName)
+                            $policies[$name] = $new
                             $stats.Done++
-                            Write-ColorOutput -stdout:$true -type warn -text "Removed Policy Entry $polName for $fqdn"
+                            Write-ColorOutput -stdout:$true -type ok -text "Added $ver Policy Entry for $fqdn"
                         }
                         catch
                         {
-                            $stats.Failed++
-                            Write-ColorOutput -stdout:$true -type fail -text ("Failed to remove {0}: {1}" -f $polName, $_.Exception.Message)
+                            $addError = $_
+                            # A call interrupted by a WMI restart may still have been committed; check before reporting a failure.
+                            $existing = $null
+                            try
+                            {
+                                $existing = Invoke-DnsCimCall -Description "Reading policy '$name'" -MaxRetries $MaxRetries -ScriptBlock {
+                                    param($session)
+                                    Get-DnsServerQueryResolutionPolicy -CimSession $session -Name $name -ErrorAction Stop @common
+                                }
+                            } catch { }
+                            if ($existing)
+                            {
+                                $policies[$name] = $existing
+                                $stats.Skipped++
+                                Write-ColorOutput -stdout:$true -type ok -text "$ver Policy Entry for $fqdn already present"
+                            }else{
+                                $stats.Failed++
+                                Write-ColorOutput -stdout:$true -type fail -text ("Failed to add {0} Policy Entry for {1}: {2}" -f $ver, $fqdn, $addError.Exception.Message)
+                            }
                         }
                     }
-                }
-                Check
-                {
-                    if (@(Find-AdBlockPolicy -Cache $policies -Name $name -PrefixMatch:$prefixMatch).Count -gt 0)
+                    Remove
                     {
-                        Write-ColorOutput -stdout:$true -type ok -text "$DomainController has a policy for $fqdn"
-                    }else{
-                        Write-ColorOutput -stdout:$true -type fail -text "$DomainController lacks a policy for $fqdn"
+                        $found = @(Find-AdBlockPolicy -Cache $policies -Name $name -PrefixMatch:$prefixMatch)
+                        if ($found.Count -eq 0)
+                        {
+                            $stats.Skipped++
+                            Write-ColorOutput -stdout:$true -type fail -text "$ver Policy Entry Not Found for $fqdn"
+                            break
+                        }
+                        foreach ($polName in $found.Name)
+                        {
+                            try
+                            {
+                                Invoke-DnsCimCall -Description "Removing policy '$polName'" -MaxRetries $MaxRetries -ScriptBlock {
+                                    param($session)
+                                    Remove-DnsServerQueryResolutionPolicy -CimSession $session -Name $polName -Force -Confirm:$false -ErrorAction Stop @common
+                                }
+                                [void]$policies.Remove($polName)
+                                $stats.Done++
+                                Write-ColorOutput -stdout:$true -type warn -text "Removed Policy Entry $polName for $fqdn"
+                            }
+                            catch
+                            {
+                                $stats.Failed++
+                                Write-ColorOutput -stdout:$true -type fail -text ("Failed to remove {0}: {1}" -f $polName, $_.Exception.Message)
+                            }
+                        }
                     }
-                }
-                Get
-                {
-                    Find-AdBlockPolicy -Cache $policies -Name $name -PrefixMatch:$prefixMatch
+                    Check
+                    {
+                        if (@(Find-AdBlockPolicy -Cache $policies -Name $name -PrefixMatch:$prefixMatch).Count -gt 0)
+                        {
+                            Write-ColorOutput -stdout:$true -type ok -text "$DomainController has a $ver policy for $fqdn"
+                        }else{
+                            Write-ColorOutput -stdout:$true -type fail -text "$DomainController lacks a $ver policy for $fqdn"
+                        }
+                    }
+                    Get
+                    {
+                        Find-AdBlockPolicy -Cache $policies -Name $name -PrefixMatch:$prefixMatch
+                    }
                 }
             }
         }
